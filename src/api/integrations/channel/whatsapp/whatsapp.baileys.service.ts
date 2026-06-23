@@ -3604,6 +3604,39 @@ export class BaileysStartupService extends ChannelStartupService {
 
         if (cached) {
           this.logger.verbose(`Number ${user.number} found in cache`);
+
+          // LID-FIX: For LID-migrated contacts (lid='lid'), the cached remoteJid is
+          // always @s.whatsapp.net, but WhatsApp silently drops messages sent to that
+          // address for LID-migrated contacts. We resolve the correct @lid JID from
+          // the Message table, where incoming messages store the original @lid in
+          // key.remoteJid with the phone JID in key.remoteJidAlt.
+          if (cached.lid === 'lid') {
+            try {
+              const lidResult: { lidj: string }[] = await this.prismaRepository.$queryRaw`
+                SELECT key->>'remoteJid' AS lidj FROM "Message"
+                WHERE "instanceId" = ${this.instanceId}
+                  AND key->>'remoteJidAlt' = ${cached.remoteJid}
+                  AND key->>'remoteJid' LIKE '%@lid'
+                ORDER BY "messageTimestamp" DESC LIMIT 1
+              `;
+
+              if (lidResult?.[0]?.lidj) {
+                this.logger.verbose(
+                  `[LID-FIX] Resolved LID ${lidResult[0].lidj} for ${user.number} (was ${cached.remoteJid})`,
+                );
+                return new OnWhatsAppDto(
+                  lidResult[0].lidj,
+                  true,
+                  user.number,
+                  contacts.find((c) => c.remoteJid === cached.remoteJid)?.pushName,
+                  'lid',
+                );
+              }
+            } catch (error) {
+              this.logger.verbose(`[LID-FIX] LID resolution failed for ${user.number}: ${error}`);
+            }
+          }
+
           return new OnWhatsAppDto(
             cached.remoteJid,
             true,
