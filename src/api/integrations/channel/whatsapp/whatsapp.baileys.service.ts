@@ -3234,12 +3234,39 @@ export class BaileysStartupService extends ChannelStartupService {
     }
   }
 
+  /**
+   * Strip data URI prefix (e.g. "data:audio/ogg;base64,") from a media source
+   * so that the underlying value is a plain base64 string, an http(s) URL, or a buffer.
+   *
+   * BUG: class-validator's isURL() returns true for "data:..." URIs (because
+   *      new URL("data:...") is valid), so downstream code mistakenly treats
+   *      data URIs as fetchable URLs and passes them to Baileys as { url: "data:..." },
+   *      which fails with "File buffer, URL, or base64 audio is required".
+   */
+  private resolveMediaSource(value: any): any {
+    if (typeof value !== 'string' || !value.startsWith('data:')) {
+      return value;
+    }
+    const commaIdx = value.indexOf(',');
+    if (commaIdx === -1) {
+      return value;
+    }
+    return value.substring(commaIdx + 1);
+  }
+
   public async audioWhatsapp(data: SendAudioDto, file?: any, isIntegration = false) {
     const mediaData: SendAudioDto = { ...data };
 
+    // AUDIO-FIX: Strip data: URI prefix so isURL/isBase64 checks and Buffer.from
+    // operate on the raw base64 payload, not on the data: URI envelope.
+    mediaData.audio = this.resolveMediaSource(mediaData.audio);
+    if (data?.audio && data.audio !== mediaData.audio) {
+      data.audio = mediaData.audio;
+    }
+
     if (file?.buffer) {
       mediaData.audio = file.buffer.toString('base64');
-    } else if (!isURL(data.audio) && !isBase64(data.audio)) {
+    } else if (!isURL(mediaData.audio) && !isBase64(mediaData.audio)) {
       console.error('Invalid file or audio source');
       throw new BadRequestException('File buffer, URL, or base64 audio is required');
     }
@@ -3268,7 +3295,7 @@ export class BaileysStartupService extends ChannelStartupService {
     return await this.sendMessageWithTyping<AnyMessageContent>(
       data.number,
       {
-        audio: isURL(data.audio) ? { url: data.audio } : Buffer.from(data.audio, 'base64'),
+        audio: isURL(mediaData.audio) ? { url: mediaData.audio } : Buffer.from(mediaData.audio, 'base64'),
         ptt: true,
         mimetype: 'audio/ogg; codecs=opus',
       },
